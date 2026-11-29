@@ -1,116 +1,126 @@
 import os
 import secrets
 import string
-import html
 import logging
 import requests
 
 from flask import Flask, request, jsonify
 
-# -----------------------------
+# ==========================================
 # GHOST KEY CONFIGURATION
-# -----------------------------
+# ==========================================
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+PUBLIC_URL = os.getenv("PUBLIC_URL", "").rstrip("/")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
+
+TELEGRAM_API = (
+    f"https://api.telegram.org/bot{BOT_TOKEN}"
+    if BOT_TOKEN else None
+)
 
 app = Flask(__name__)
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-PUBLIC_URL = os.environ["PUBLIC_URL"].rstrip("/")
-WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
-
-API = f"https://api.telegram.org/bot{BOT_TOKEN}"
-
-logging.basicConfig(level=logging.WARNING)
-logging.getLogger("werkzeug").setLevel(logging.ERROR)
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("GhostKey")
 
 
-# -----------------------------
-# DICTIONARY WORDS
-# -----------------------------
+# ==========================================
+# IPHONE-STYLE PASSWORD GENERATOR
+# ==========================================
 
-WORDS = [
-    "Tiger", "Apple", "River", "Cloud", "Forest",
-    "Ocean", "Rocket", "Eagle", "Maple", "Silver",
-    "Shadow", "Thunder", "Winter", "Falcon", "Crystal",
-    "Planet", "Sunset", "Velvet", "Dragon", "Galaxy",
-    "Willow", "Meadow", "Candle", "Castle", "Harbor",
-    "Jungle", "Marble", "Phoenix", "Coral", "Breeze",
-    "Lemon", "Clover", "Copper", "Comet", "Garden",
-    "Lantern", "Mountain", "Pearl", "Sapphire", "Storm",
-    "Autumn", "Butterfly", "Canyon", "Dolphin", "Emerald",
-    "Flamingo", "Glacier", "Horizon", "Island", "Lavender",
-    "Midnight", "Nebula", "Orchid", "Panda", "Quartz",
-    "Rainbow", "Seagull", "Tulip", "Universe", "Violet",
-    "Waterfall", "Yellow", "Anchor", "Bamboo", "Cactus",
-    "Diamond", "Echo", "Feather", "Ginger", "Honey",
-    "Ivory", "Jasmine", "Kingdom", "Lotus", "Mango",
-    "Nectar", "Olive", "Parrot", "Quest", "Robin",
-    "Sandalwood", "Topaz", "Umbrella", "Whisper", "Zebra"
-]
+def generate_password():
+    """
+    Apple-inspired password structure:
+    16 lowercase letters
+    1 uppercase letter
+    1 digit
+    2 hyphens
 
+    Total: 20 characters.
+    """
 
-# -----------------------------
-# PASSWORD GENERATOR
-# -----------------------------
-
-LOWER = string.ascii_lowercase
-UPPER = string.ascii_uppercase
-DIGITS = string.digits
-SYMBOLS = "!@#$%^&*()-_=+?"
-
-
-def random_password(length=16):
-
-    # Guarantee all four character categories
-    chars = [
-        secrets.choice(LOWER),
-        secrets.choice(UPPER),
-        secrets.choice(DIGITS),
-        secrets.choice(SYMBOLS)
+    characters = [
+        secrets.choice(string.ascii_lowercase)
+        for _ in range(16)
     ]
 
-    pool = LOWER + UPPER + DIGITS + SYMBOLS
+    characters.append(
+        secrets.choice(string.ascii_uppercase)
+    )
 
-    for _ in range(length - 4):
-        chars.append(secrets.choice(pool))
+    characters.append(
+        secrets.choice(string.digits)
+    )
 
-    secrets.SystemRandom().shuffle(chars)
+    secrets.SystemRandom().shuffle(characters)
 
-    return "".join(chars)
-
-
-def dictionary_password():
-
-    word = secrets.choice(WORDS)
-    random_part = random_password(16)
-
-    return word + "-" + random_part
+    return (
+        "".join(characters[:6])
+        + "-"
+        + "".join(characters[6:12])
+        + "-"
+        + "".join(characters[12:])
+    )
 
 
-# -----------------------------
+# ==========================================
 # TELEGRAM API
-# -----------------------------
+# ==========================================
 
-def telegram(method, data):
+def telegram_request(method, data):
+
+    if not TELEGRAM_API:
+        logger.error("BOT_TOKEN is missing.")
+        return None
 
     try:
         response = requests.post(
-            f"{API}/{method}",
+            f"{TELEGRAM_API}/{method}",
             json=data,
-            timeout=15
+            timeout=20
         )
 
         response.raise_for_status()
 
-        return response.json().get("ok", False)
+        result = response.json()
+
+        if not result.get("ok"):
+            logger.error("Telegram API request failed.")
+
+        return result
 
     except requests.RequestException:
-        logging.warning("Telegram API request failed")
-        return False
+        logger.exception("Telegram API error.")
+        return None
 
 
-# -----------------------------
-# KEYBOARDS
-# -----------------------------
+def send_message(chat_id, text, keyboard=None):
+
+    data = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML"
+    }
+
+    if keyboard:
+        data["reply_markup"] = keyboard
+
+    return telegram_request("sendMessage", data)
+
+
+def answer_callback(callback_id):
+
+    if callback_id:
+        telegram_request(
+            "answerCallbackQuery",
+            {"callback_query_id": callback_id}
+        )
+
+
+# ==========================================
+# TELEGRAM KEYBOARD
+# ==========================================
 
 def main_keyboard():
 
@@ -118,208 +128,195 @@ def main_keyboard():
         "inline_keyboard": [
             [
                 {
-                    "text": "🎲 Random Password",
-                    "callback_data": "generate_random"
-                }
-            ],
-            [
-                {
-                    "text": "📖 Dictionary Password",
-                    "callback_data": "generate_dictionary"
+                    "text": "🔐 Generate Password",
+                    "callback_data": "generate"
                 }
             ]
         ]
     }
 
 
-def result_keyboard(mode):
+def password_keyboard():
 
     return {
         "inline_keyboard": [
             [
                 {
                     "text": "🔄 Generate Again",
-                    "callback_data": "again_" + mode
+                    "callback_data": "generate"
                 }
             ],
             [
                 {
                     "text": "🏠 Main Menu",
-                    "callback_data": "main_menu"
+                    "callback_data": "menu"
                 }
             ]
         ]
     }
 
 
-# -----------------------------
-# BOT MESSAGES
-# -----------------------------
+# ==========================================
+# BOT HANDLERS
+# ==========================================
 
-def send_welcome(chat_id):
+def show_menu(chat_id):
 
-    text = (
-        "👻 <b>Welcome to Ghost Key</b>\n\n"
-        "Generate strong and secure passwords instantly.\n\n"
-        "Choose your password type:"
+    send_message(
+        chat_id,
+        "<b>👻 Welcome to Ghost Key</b>\n\n"
+        "Generate a strong iPhone-style password "
+        "with one tap.\n\n"
+        "🔒 20 characters\n"
+        "🔡 Lowercase and uppercase letters\n"
+        "🔢 Numbers\n"
+        "➖ Hyphen-separated format\n\n"
+        "Choose below to generate your password.",
+        main_keyboard()
     )
 
-    telegram("sendMessage", {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "reply_markup": main_keyboard()
-    })
 
+def generate_and_send(chat_id):
 
-def generate_and_send(chat_id, mode):
+    password = generate_password()
 
-    if mode == "random":
-
-        password = random_password(16)
-
-        title = "🎲 Random Password"
-
-        description = "16 completely random characters"
-
-    elif mode == "dictionary":
-
-        password = dictionary_password()
-
-        title = "📖 Dictionary Password"
-
-        description = "1 random word + 16 random characters"
-
-    else:
-        return
-
-    safe_password = html.escape(password)
-
-    text = (
-        f"<b>{title}</b>\n\n"
-        f"<code>{safe_password}</code>\n\n"
-        f"📏 {description}\n"
-        "🔐 Generated using secure randomness.\n\n"
-        "Tap the password to copy it."
+    send_message(
+        chat_id,
+        "<b>🔐 Your Password</b>\n\n"
+        f"<code>{password}</code>\n\n"
+        "Tap the password to copy it.\n\n"
+        "🔒 Generated using secure randomness.\n"
+        "Ghost Key does not save generated passwords.",
+        password_keyboard()
     )
 
-    telegram("sendMessage", {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "reply_markup": result_keyboard(mode)
-    })
 
+def handle_update(update):
 
-# -----------------------------
-# FLASK ROUTES
-# -----------------------------
-
-@app.get("/")
-def home():
-
-    return "👻 Ghost Key is running!", 200
-
-
-@app.get("/health")
-def health():
-
-    return jsonify({"status": "ok"}), 200
-
-
-@app.post("/webhook")
-def webhook():
-
-    supplied_secret = request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token", ""
-    )
-
-    if not secrets.compare_digest(
-        supplied_secret, WEBHOOK_SECRET
-    ):
-
-        return jsonify({"error": "Unauthorized"}), 403
-
-    update = request.get_json(silent=True) or {}
-
-    # Handle messages
     message = update.get("message")
 
     if message:
 
-        chat_id = message["chat"]["id"]
+        chat_id = message.get("chat", {}).get("id")
+        text = message.get("text", "").strip()
 
-        text = message.get("text", "")
+        if not chat_id:
+            return
 
-        if text.startswith("/start"):
-
-            send_welcome(chat_id)
-
-        elif text.startswith("/help"):
-
-            send_welcome(chat_id)
-
+        if text.startswith("/start") or text.startswith("/help"):
+            show_menu(chat_id)
         else:
+            show_menu(chat_id)
 
-            telegram("sendMessage", {
-                "chat_id": chat_id,
-                "text": "Please choose a password type below.",
-                "reply_markup": main_keyboard()
-            })
+        return
 
-    # Handle inline buttons
     callback = update.get("callback_query")
 
     if callback:
 
-        callback_id = callback["id"]
+        answer_callback(callback.get("id"))
 
-        data = callback.get("data", "")
+        message = callback.get("message")
 
-        chat_id = callback["message"]["chat"]["id"]
+        if not message:
+            return
 
-        telegram("answerCallbackQuery", {
-            "callback_query_id": callback_id
-        })
+        chat_id = message.get("chat", {}).get("id")
+        action = callback.get("data")
 
-        if data == "main_menu":
+        if not chat_id:
+            return
 
-            send_welcome(chat_id)
+        if action == "menu":
+            show_menu(chat_id)
 
-        elif data in ("generate_random", "again_random"):
-
-            generate_and_send(chat_id, "random")
-
-        elif data in (
-            "generate_dictionary",
-            "again_dictionary"
-        ):
-
-            generate_and_send(chat_id, "dictionary")
-
-    return jsonify({"ok": True}), 200
+        elif action == "generate":
+            generate_and_send(chat_id)
 
 
-# -----------------------------
+# ==========================================
+# FLASK ROUTES
+# ==========================================
+
+@app.route("/", methods=["GET"])
+def home():
+
+    return "Ghost Key is running!", 200
+
+
+@app.route("/health", methods=["GET"])
+def health():
+
+    return jsonify({
+        "status": "online",
+        "bot": "Ghost Key"
+    }), 200
+
+
+@app.route("/webhook", methods=["POST"])
+def webhook():
+
+    if not WEBHOOK_SECRET:
+        return "Webhook not configured", 503
+
+    received_secret = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
+
+    if not secrets.compare_digest(
+        received_secret,
+        WEBHOOK_SECRET
+    ):
+        return "Unauthorized", 403
+
+    update = request.get_json(silent=True)
+
+    if not isinstance(update, dict):
+        return "Invalid update", 400
+
+    try:
+        handle_update(update)
+
+    except Exception:
+        logger.exception("Webhook processing error.")
+
+    return "OK", 200
+
+
+# ==========================================
 # REGISTER TELEGRAM WEBHOOK
-# -----------------------------
+# ==========================================
 
 def register_webhook():
 
-    result = telegram("setWebhook", {
-        "url": PUBLIC_URL + "/webhook",
-        "secret_token": WEBHOOK_SECRET,
-        "allowed_updates": [
-            "message",
-            "callback_query"
-        ]
-    })
+    if not BOT_TOKEN:
+        logger.warning("BOT_TOKEN is missing.")
+        return
 
-    if result:
-        logging.warning("Ghost Key webhook registered")
+    if not PUBLIC_URL:
+        logger.warning("PUBLIC_URL is missing.")
+        return
+
+    if not WEBHOOK_SECRET:
+        logger.warning("WEBHOOK_SECRET is missing.")
+        return
+
+    result = telegram_request(
+        "setWebhook",
+        {
+            "url": PUBLIC_URL + "/webhook",
+            "secret_token": WEBHOOK_SECRET,
+            "allowed_updates": [
+                "message",
+                "callback_query"
+            ]
+        }
+    )
+
+    if result and result.get("ok"):
+        logger.info("Ghost Key webhook registered.")
     else:
-        logging.error("Ghost Key webhook registration failed")
+        logger.error("Webhook registration failed.")
 
 
 register_webhook()
-      

@@ -30,31 +30,27 @@ logger = logging.getLogger("GhostKey")
 # ==========================================
 
 def generate_password():
-    """
-    Apple-inspired password structure:
-    16 lowercase letters
-    1 uppercase letter
-    1 digit
-    2 hyphens
 
-    Total: 20 characters.
-    """
-
+    # 16 lowercase letters
     characters = [
         secrets.choice(string.ascii_lowercase)
         for _ in range(16)
     ]
 
+    # 1 uppercase letter
     characters.append(
         secrets.choice(string.ascii_uppercase)
     )
 
+    # 1 digit
     characters.append(
         secrets.choice(string.digits)
     )
 
+    # Securely shuffle characters
     secrets.SystemRandom().shuffle(characters)
 
+    # Format: 6-6-6
     return (
         "".join(characters[:6])
         + "-"
@@ -119,7 +115,7 @@ def answer_callback(callback_id):
 
 
 # ==========================================
-# TELEGRAM KEYBOARD
+# TELEGRAM KEYBOARDS
 # ==========================================
 
 def main_keyboard():
@@ -180,13 +176,10 @@ def generate_and_send(chat_id):
 
     password = generate_password()
 
+    # Only password is displayed.
     send_message(
         chat_id,
-        "<b>🔐 Your Password</b>\n\n"
-        f"<code>{password}</code>\n\n"
-        "Tap the password to copy it.\n\n"
-        "🔒 Generated using secure randomness.\n"
-        "Ghost Key does not save generated passwords.",
+        f"<code>{password}</code>",
         password_keyboard()
     )
 

@@ -26,7 +26,7 @@ logger = logging.getLogger("GhostKey")
 
 
 # ==========================================
-# IPHONE-STYLE PASSWORD GENERATOR
+# PASSWORD GENERATOR
 # ==========================================
 
 def generate_password():
@@ -42,7 +42,7 @@ def generate_password():
         secrets.choice(string.ascii_uppercase)
     )
 
-    # 1 digit
+    # 1 number
     characters.append(
         secrets.choice(string.digits)
     )
@@ -153,7 +153,7 @@ def password_keyboard():
 
 
 # ==========================================
-# BOT HANDLERS
+# BOT MENU
 # ==========================================
 
 def show_menu(chat_id):
@@ -161,28 +161,37 @@ def show_menu(chat_id):
     send_message(
         chat_id,
         "<b>👻 Welcome to Ghost Key</b>\n\n"
-        "Generate a strong iPhone-style password "
-        "with one tap.\n\n"
+        "Create a strong, iPhone-style password "
+        "instantly.\n\n"
         "🔒 20 characters\n"
-        "🔡 Lowercase and uppercase letters\n"
-        "🔢 Numbers\n"
-        "➖ Hyphen-separated format\n\n"
-        "Choose below to generate your password.",
+        "🔡 Letters and numbers\n"
+        "➖ Easy-to-read format\n\n"
+        "Tap below to generate your password.",
         main_keyboard()
     )
 
+
+# ==========================================
+# GENERATE PASSWORD MESSAGE
+# ==========================================
 
 def generate_and_send(chat_id):
 
     password = generate_password()
 
-    # Only password is displayed.
     send_message(
         chat_id,
-        f"<code>{password}</code>",
+        "<b>👻 GHOST KEY</b>\n\n"
+        f"<pre>{password}</pre>\n"
+        "🔒 Your new secure password is ready.\n"
+        "🤫 Keep it private. Don't share it with anyone.",
         password_keyboard()
     )
 
+
+# ==========================================
+# UPDATE HANDLER
+# ==========================================
 
 def handle_update(update):
 

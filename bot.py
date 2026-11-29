@@ -26,7 +26,7 @@ logger = logging.getLogger("GhostKey")
 
 
 # ==========================================
-# PASSWORD GENERATOR
+# SECURE PASSWORD GENERATOR
 # ==========================================
 
 def generate_password():
@@ -42,22 +42,24 @@ def generate_password():
         secrets.choice(string.ascii_uppercase)
     )
 
-    # 1 number
+    # 1 digit
     characters.append(
         secrets.choice(string.digits)
     )
 
-    # Securely shuffle characters
+    # Securely shuffle all characters
     secrets.SystemRandom().shuffle(characters)
 
     # Format: 6-6-6
-    return (
+    password = (
         "".join(characters[:6])
         + "-"
         + "".join(characters[6:12])
         + "-"
         + "".join(characters[12:])
     )
+
+    return password
 
 
 # ==========================================
@@ -91,6 +93,10 @@ def telegram_request(method, data):
         return None
 
 
+# ==========================================
+# SEND MESSAGE
+# ==========================================
+
 def send_message(chat_id, text, keyboard=None):
 
     data = {
@@ -105,17 +111,23 @@ def send_message(chat_id, text, keyboard=None):
     return telegram_request("sendMessage", data)
 
 
+# ==========================================
+# CALLBACK RESPONSE
+# ==========================================
+
 def answer_callback(callback_id):
 
     if callback_id:
         telegram_request(
             "answerCallbackQuery",
-            {"callback_query_id": callback_id}
+            {
+                "callback_query_id": callback_id
+            }
         )
 
 
 # ==========================================
-# TELEGRAM KEYBOARDS
+# MAIN MENU KEYBOARD
 # ==========================================
 
 def main_keyboard():
@@ -131,6 +143,10 @@ def main_keyboard():
         ]
     }
 
+
+# ==========================================
+# PASSWORD KEYBOARD
+# ==========================================
 
 def password_keyboard():
 
@@ -153,7 +169,7 @@ def password_keyboard():
 
 
 # ==========================================
-# BOT MENU
+# SHOW MAIN MENU
 # ==========================================
 
 def show_menu(chat_id):
@@ -161,18 +177,18 @@ def show_menu(chat_id):
     send_message(
         chat_id,
         "<b>👻 Welcome to Ghost Key</b>\n\n"
-        "Create a strong, iPhone-style password "
-        "instantly.\n\n"
+        "Generate a strong iPhone-style password "
+        "with just one tap.\n\n"
         "🔒 20 characters\n"
         "🔡 Letters and numbers\n"
         "➖ Easy-to-read format\n\n"
-        "Tap below to generate your password.",
+        "Choose below to generate your password.",
         main_keyboard()
     )
 
 
 # ==========================================
-# GENERATE PASSWORD MESSAGE
+# GENERATE PASSWORD
 # ==========================================
 
 def generate_and_send(chat_id):
@@ -182,15 +198,18 @@ def generate_and_send(chat_id):
     send_message(
         chat_id,
         "<b>👻 GHOST KEY</b>\n\n"
-        f"<pre>{password}</pre>\n"
-        "🔒 Your new secure password is ready.\n"
-        "🤫 Keep it private. Don't share it with anyone.",
+        f"<code>{password}</code>\n\n"
+        "<i>👆 Tap to copy password</i>\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🛡️ <b>Secure random generation</b>\n"
+        "🗄️ <b>No password database</b>\n"
+        "🔒 <b>Your password, your privacy</b>",
         password_keyboard()
     )
 
 
 # ==========================================
-# UPDATE HANDLER
+# HANDLE TELEGRAM UPDATES
 # ==========================================
 
 def handle_update(update):
@@ -237,7 +256,7 @@ def handle_update(update):
 
 
 # ==========================================
-# FLASK ROUTES
+# FLASK HOME ROUTE
 # ==========================================
 
 @app.route("/", methods=["GET"])
@@ -245,6 +264,10 @@ def home():
 
     return "Ghost Key is running!", 200
 
+
+# ==========================================
+# HEALTH CHECK
+# ==========================================
 
 @app.route("/health", methods=["GET"])
 def health():
@@ -255,6 +278,10 @@ def health():
     }), 200
 
 
+# ==========================================
+# TELEGRAM WEBHOOK
+# ==========================================
+
 @app.route("/webhook", methods=["POST"])
 def webhook():
 
@@ -262,7 +289,8 @@ def webhook():
         return "Webhook not configured", 503
 
     received_secret = request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token", ""
+        "X-Telegram-Bot-Api-Secret-Token",
+        ""
     )
 
     if not secrets.compare_digest(

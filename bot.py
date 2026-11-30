@@ -6,6 +6,7 @@ import html
 import secrets
 import string
 import logging
+import re
 import threading
 import requests
 
@@ -116,6 +117,70 @@ def generate_password():
         + "".join(characters[6:12])
         + "-"
         + "".join(characters[12:])
+    )
+
+
+# ==========================================
+# FORWARDED RECORD PARSER
+# ==========================================
+
+def parse_forwarded_record(text):
+    """Extract Email, User Code and Password from a labeled message."""
+
+    if not text:
+        return None, False
+
+    labels_present = bool(re.search(
+        r"(?im)^\s*(?:Email|User\s*Code|Password)\s*:", text
+    ))
+
+    values = {}
+    patterns = {
+        "email": r"(?im)^\s*Email\s*:\s*(.*?)\s*$",
+        "user_code": r"(?im)^\s*User\s*Code\s*:\s*(.*?)\s*$",
+        "password": r"(?im)^\s*Password\s*:\s*(.*?)\s*$",
+    }
+
+    for key, pattern in patterns.items():
+        match = re.search(pattern, text)
+        if match:
+            values[key] = match.group(1).strip()
+
+    if not labels_present:
+        return None, False
+
+    if not all(values.get(key) for key in ("email", "user_code", "password")):
+        return None, True
+
+    email = values["email"]
+    if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        return None, True
+
+    if len(values["user_code"]) > 100 or len(values["password"]) > 500:
+        return None, True
+
+    return values, True
+
+
+def show_record_review(chat_id, user_id, data):
+    """Show the confirmation screen for either a new or forwarded record."""
+
+    send_message(
+        chat_id,
+        "<b>👻 GHOST KEY — REVIEW RECORD</b>\n\n"
+        "🔐 <b>Password</b>\n"
+        f"<code>{html.escape(data['password'])}</code>\n\n"
+        "📧 <b>Email:</b>\n"
+        f"<code>{html.escape(data['email'])}</code>\n\n"
+        "📝 <b>User Code:</b>\n"
+        f"<code>{html.escape(data['user_code'])}</code>\n\n"
+        "Tap Save to Airtable to store this record.",
+        {
+            "inline_keyboard": [
+                [{"text": "💾 Save to Airtable", "callback_data": "confirm_save"}],
+                [{"text": "❌ Cancel", "callback_data": "cancel_save"}],
+            ]
+        }
     )
 
 
@@ -736,33 +801,7 @@ def handle_text(chat_id, user_id, text):
         state["password"] = generate_password()
         state["step"] = "confirm"
 
-        send_message(
-            chat_id,
-            "<b>👻 GHOST KEY — REVIEW RECORD</b>\n\n"
-            "🔐 <b>Generated Password</b>\n"
-            f"<code>{state['password']}</code>\n\n"
-            "📧 <b>Email:</b>\n"
-            f"<code>{html.escape(state['email'])}</code>\n\n"
-            "📝 <b>User Code:</b>\n"
-            f"<code>{html.escape(state['user_code'])}</code>\n\n"
-            "Tap Save to Airtable to store this record.",
-            {
-                "inline_keyboard": [
-                    [
-                        {
-                            "text": "💾 Save to Airtable",
-                            "callback_data": "confirm_save"
-                        }
-                    ],
-                    [
-                        {
-                            "text": "❌ Cancel",
-                            "callback_data": "cancel_save"
-                        }
-                    ]
-                ]
-            }
-        )
+        show_record_review(chat_id, user_id, state)
 
         return
 
@@ -849,6 +888,34 @@ def handle_update(update):
         if not is_admin(user_id):
 
             access_denied(chat_id)
+            return
+
+        # A forwarded or pasted labeled record can be saved with its
+        # existing password. It is never regenerated or modified here.
+        incoming_text = text or (message.get("caption") or "").strip()
+        forwarded_data, has_record_labels = parse_forwarded_record(incoming_text)
+
+        if forwarded_data:
+            pending[user_id] = {
+                "step": "confirm",
+                "email": forwarded_data["email"],
+                "user_code": forwarded_data["user_code"],
+                "password": forwarded_data["password"],
+                "source": "forwarded",
+            }
+            show_record_review(chat_id, user_id, pending[user_id])
+            return
+
+        if has_record_labels:
+            send_message(
+                chat_id,
+                "❌ I couldn't read all three fields. Please forward a message "
+                "in this format:\n\n"
+                "<code>Email: example@gmail.com\n"
+                "User Code: ABC123\n"
+                "Password: your-existing-password</code>\n\n"
+                "The password will be saved exactly as received."
+            )
             return
 
         handle_text(chat_id, user_id, text)

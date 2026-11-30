@@ -142,13 +142,13 @@ def telegram_request(method, data):
         result = response.json()
 
         if not result.get("ok"):
-            logger.error("Telegram API request failed.")
+            logger.error("Telegram API returned an error.")
 
         return result
 
     except requests.RequestException:
 
-        logger.exception("Telegram API error.")
+        logger.exception("Telegram API request failed.")
         return None
 
 
@@ -169,6 +169,7 @@ def send_message(chat_id, text, keyboard=None):
 def answer_callback(callback_id):
 
     if callback_id:
+
         telegram_request(
             "answerCallbackQuery",
             {"callback_query_id": callback_id}
@@ -209,7 +210,7 @@ def send_document(chat_id, filename, content, caption):
 
 
 # ==========================================
-# AIRTABLE
+# AIRTABLE CONFIGURATION
 # ==========================================
 
 def check_airtable_config():
@@ -228,6 +229,10 @@ def airtable_headers():
         "Content-Type": "application/json"
     }
 
+
+# ==========================================
+# GET ALL AIRTABLE RECORDS
+# ==========================================
 
 def airtable_get_all():
 
@@ -251,7 +256,15 @@ def airtable_get_all():
             timeout=30
         )
 
-        response.raise_for_status()
+        if not response.ok:
+
+            logger.error(
+                "AIRTABLE READ ERROR %s: %s",
+                response.status_code,
+                response.text
+            )
+
+            response.raise_for_status()
 
         result = response.json()
 
@@ -265,6 +278,10 @@ def airtable_get_all():
     return records
 
 
+# ==========================================
+# CREATE AIRTABLE RECORD
+# ==========================================
+
 def airtable_create_record(fields):
 
     if not check_airtable_config():
@@ -277,7 +294,18 @@ def airtable_create_record(fields):
         timeout=30
     )
 
-    response.raise_for_status()
+    if not response.ok:
+
+        logger.error(
+            "AIRTABLE WRITE ERROR %s: %s",
+            response.status_code,
+            response.text
+        )
+
+        raise RuntimeError(
+            f"Airtable error {response.status_code}: "
+            f"{response.text[:1500]}"
+        )
 
     return response.json()
 
@@ -361,7 +389,7 @@ def make_json(records):
 
 
 # ==========================================
-# SEND AUTOMATIC BACKUPS
+# AUTOMATIC BACKUPS
 # ==========================================
 
 def deliver_exports(records, batch_label):
@@ -374,19 +402,25 @@ def deliver_exports(records, batch_label):
 
     for admin_id in get_admin_ids():
 
-        send_document(
+        csv_sent = send_document(
             admin_id,
             f"GhostKey_{batch_label}.csv",
             csv_data,
             f"📊 Ghost Key CSV Backup — {batch_label}"
         )
 
-        send_document(
+        json_sent = send_document(
             admin_id,
             f"GhostKey_{batch_label}.json",
             json_data,
             f"📦 Ghost Key JSON Backup — {batch_label}"
         )
+
+        if not csv_sent or not json_sent:
+            logger.warning(
+                "Backup delivery failed for admin %s",
+                admin_id
+            )
 
 
 # ==========================================
@@ -462,7 +496,7 @@ def export_records(chat_id, argument=""):
 
 
 # ==========================================
-# KEYBOARDS
+# MAIN KEYBOARD
 # ==========================================
 
 def main_keyboard():
@@ -485,6 +519,10 @@ def main_keyboard():
     }
 
 
+# ==========================================
+# MAIN MENU
+# ==========================================
+
 def show_menu(chat_id):
 
     send_message(
@@ -499,84 +537,33 @@ def show_menu(chat_id):
 
 
 # ==========================================
-# GENERATE PASSWORD
+# START GENERATION - EMAIL FIRST
 # ==========================================
 
 def generate_and_send(chat_id, user_id):
 
-    password = generate_password()
-
     pending[user_id] = {
-        "password": password,
-        "step": "generated"
+        "step": "email"
     }
 
     send_message(
         chat_id,
-        "<b>👻 GHOST KEY</b>\n\n"
-        f"<code>{password}</code>\n\n"
-        "👆 Tap to copy password\n\n"
-        "🛡️ Secure random generation\n"
-        "💾 Save this password to your records",
-        {
-            "inline_keyboard": [
-                [
-                    {
-                        "text": "💾 Save Record",
-                        "callback_data": "save"
-                    }
-                ],
-                [
-                    {
-                        "text": "🔄 Generate Again",
-                        "callback_data": "generate"
-                    }
-                ],
-                [
-                    {
-                        "text": "🏠 Main Menu",
-                        "callback_data": "menu"
-                    }
-                ]
-            ]
-        }
-    )
-
-
-# ==========================================
-# SAVE WORKFLOW
-# ==========================================
-
-def ask_user_code(chat_id, user_id):
-
-    pending[user_id]["step"] = "user_code"
-
-    send_message(
-        chat_id,
-        "📝 <b>Enter User Code</b>\n\n"
-        "Send the User Code for this password.\n\n"
-        "Send /cancel to cancel."
-    )
-
-
-def ask_email(chat_id, user_id):
-
-    pending[user_id]["step"] = "email"
-
-    send_message(
-        chat_id,
         "📧 <b>Enter Email Address</b>\n\n"
-        "Send the email address for this record.\n\n"
+        "Send the email address first.\n\n"
         "Send /cancel to cancel."
     )
 
+
+# ==========================================
+# SAVE RECORD TO AIRTABLE
+# ==========================================
 
 def save_record(chat_id, user_id):
 
     data = pending.get(user_id)
 
-    if not data:
-        send_message(chat_id, "No pending password. Generate one first.")
+    if not data or data.get("step") != "confirm":
+        send_message(chat_id, "No record is waiting for confirmation.")
         return
 
     try:
@@ -593,16 +580,16 @@ def save_record(chat_id, user_id):
                 "Batch": batch_number
             }
 
-            airtable_create_record(fields)
+            created_record = airtable_create_record(fields)
 
             pending.pop(user_id, None)
 
         send_message(
             chat_id,
-            "<b>✅ Record Saved Successfully!</b>\n\n"
-            f"🆔 Record: <code>GK-{record_number:06d}</code>\n"
+            "<b>✅ SAVED TO AIRTABLE</b>\n\n"
+            f"🆔 Record ID: <code>GK-{record_number:06d}</code>\n"
             f"📦 Batch: <b>{batch_number:03d}</b>\n\n"
-            "Your record has been saved to Airtable.",
+            "Your record has been saved successfully.",
             main_keyboard()
         )
 
@@ -632,9 +619,10 @@ def save_record(chat_id, user_id):
 
         send_message(
             chat_id,
-            "❌ Could not save the record to Airtable.\n\n"
-            "Please try again. Your pending information remains "
-            "available while the bot process is running."
+            "❌ <b>Could not save to Airtable.</b>\n\n"
+            "Your pending information is still available "
+            "while the bot process is running.\n\n"
+            "Please check Render Logs for the Airtable error."
         )
 
 
@@ -645,6 +633,8 @@ def save_record(chat_id, user_id):
 def handle_text(chat_id, user_id, text):
 
     if text.startswith("/start") or text.startswith("/help"):
+
+        pending.pop(user_id, None)
         show_menu(chat_id)
         return
 
@@ -670,6 +660,7 @@ def handle_text(chat_id, user_id, text):
     if text.startswith("/admins"):
 
         if not is_owner(user_id):
+
             send_message(chat_id, "⛔ Owner access only.")
             return
 
@@ -683,9 +674,7 @@ def handle_text(chat_id, user_id, text):
                 else "Admin"
             )
 
-            message += (
-                f"• <code>{admin_id}</code> — {role}\n"
-            )
+            message += f"• <code>{admin_id}</code> — {role}\n"
 
         send_message(chat_id, message)
         return
@@ -693,19 +682,11 @@ def handle_text(chat_id, user_id, text):
     state = pending.get(user_id)
 
     if not state:
+
         show_menu(chat_id)
         return
 
-    if state["step"] == "user_code":
-
-        if len(text) > 100:
-            send_message(chat_id, "User Code is too long.")
-            return
-
-        state["user_code"] = text
-
-        ask_email(chat_id, user_id)
-        return
+    # FIRST: EMAIL
 
     if state["step"] == "email":
 
@@ -713,26 +694,58 @@ def handle_text(chat_id, user_id, text):
 
             send_message(
                 chat_id,
-                "Please enter a valid email address."
+                "❌ Please enter a valid email address."
             )
 
             return
 
-        state["email"] = text
+        state["email"] = text.strip()
+        state["step"] = "user_code"
+
+        send_message(
+            chat_id,
+            "📝 <b>Enter User Code</b>\n\n"
+            "Email received successfully.\n"
+            "Now send the User Code."
+        )
+
+        return
+
+    # SECOND: USER CODE
+
+    if state["step"] == "user_code":
+
+        if len(text) > 100:
+
+            send_message(
+                chat_id,
+                "❌ User Code is too long. Try again."
+            )
+
+            return
+
+        state["user_code"] = text.strip()
+
+        # THIRD: GENERATE PASSWORD
+
+        state["password"] = generate_password()
         state["step"] = "confirm"
 
         send_message(
             chat_id,
-            "<b>Review Your Record</b>\n\n"
-            f"User Code: <code>{html.escape(state['user_code'])}</code>\n"
-            f"Email: <code>{html.escape(state['email'])}</code>\n"
-            f"Password: <code>{state['password']}</code>\n\n"
-            "Confirm saving this record?",
+            "<b>👻 GHOST KEY — REVIEW RECORD</b>\n\n"
+            "🔐 <b>Generated Password</b>\n"
+            f"<code>{state['password']}</code>\n\n"
+            "📧 <b>Email:</b>\n"
+            f"<code>{html.escape(state['email'])}</code>\n\n"
+            "📝 <b>User Code:</b>\n"
+            f"<code>{html.escape(state['user_code'])}</code>\n\n"
+            "Tap Save to Airtable to store this record.",
             {
                 "inline_keyboard": [
                     [
                         {
-                            "text": "✅ Confirm & Save",
+                            "text": "💾 Save to Airtable",
                             "callback_data": "confirm_save"
                         }
                     ],
@@ -752,7 +765,7 @@ def handle_text(chat_id, user_id, text):
 
         send_message(
             chat_id,
-            "Please use Confirm & Save or Cancel."
+            "Please tap Save to Airtable or Cancel."
         )
 
 
@@ -781,16 +794,6 @@ def handle_callback(callback, user_id):
     elif action == "generate":
 
         generate_and_send(chat_id, user_id)
-
-    elif action == "save":
-
-        data = pending.get(user_id)
-
-        if not data:
-            send_message(chat_id, "Generate a password first.")
-            return
-
-        ask_user_code(chat_id, user_id)
 
     elif action == "confirm_save":
 
@@ -823,7 +826,7 @@ def handle_callback(callback, user_id):
 
 
 # ==========================================
-# UPDATE HANDLER
+# TELEGRAM UPDATE HANDLER
 # ==========================================
 
 def handle_update(update):
@@ -844,6 +847,7 @@ def handle_update(update):
             return
 
         if not is_admin(user_id):
+
             access_denied(chat_id)
             return
 
@@ -857,6 +861,7 @@ def handle_update(update):
         user_id = callback.get("from", {}).get("id")
 
         if not user_id:
+
             answer_callback(callback.get("id"))
             return
 
@@ -912,6 +917,7 @@ def webhook():
         received_secret,
         WEBHOOK_SECRET
     ):
+
         return "Unauthorized", 403
 
     update = request.get_json(silent=True)
@@ -931,7 +937,7 @@ def webhook():
 
 
 # ==========================================
-# REGISTER WEBHOOK
+# REGISTER TELEGRAM WEBHOOK
 # ==========================================
 
 def register_webhook():

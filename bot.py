@@ -337,7 +337,7 @@ def make_csv(records):
 
     writer.writerow([
         "Record ID",
-        "User Code",
+        "User code",
         "Email",
         "Password",
         "Created",
@@ -350,7 +350,7 @@ def make_csv(records):
 
         writer.writerow([
             fields.get("Record ID", ""),
-            fields.get("User Code", ""),
+            fields.get("User code", ""),
             fields.get("Email", ""),
             fields.get("Password", ""),
             fields.get("Created", ""),
@@ -374,7 +374,7 @@ def make_json(records):
 
         output.append({
             "record_id": fields.get("Record ID", ""),
-            "user_code": fields.get("User Code", ""),
+            "user_code": fields.get("User code", ""),
             "email": fields.get("Email", ""),
             "password": fields.get("Password", ""),
             "created": fields.get("Created", ""),
@@ -417,6 +417,7 @@ def deliver_exports(records, batch_label):
         )
 
         if not csv_sent or not json_sent:
+
             logger.warning(
                 "Backup delivery failed for admin %s",
                 admin_id
@@ -537,7 +538,7 @@ def show_menu(chat_id):
 
 
 # ==========================================
-# START GENERATION - EMAIL FIRST
+# EMAIL FIRST
 # ==========================================
 
 def generate_and_send(chat_id, user_id):
@@ -563,7 +564,12 @@ def save_record(chat_id, user_id):
     data = pending.get(user_id)
 
     if not data or data.get("step") != "confirm":
-        send_message(chat_id, "No record is waiting for confirmation.")
+
+        send_message(
+            chat_id,
+            "No record is waiting for confirmation."
+        )
+
         return
 
     try:
@@ -574,13 +580,13 @@ def save_record(chat_id, user_id):
 
             fields = {
                 "Record ID": f"GK-{record_number:06d}",
-                "User Code": data["user_code"],
+                "User code": data["user_code"],
                 "Email": data["email"],
                 "Password": data["password"],
                 "Batch": batch_number
             }
 
-            created_record = airtable_create_record(fields)
+            airtable_create_record(fields)
 
             pending.pop(user_id, None)
 
@@ -622,7 +628,7 @@ def save_record(chat_id, user_id):
             "❌ <b>Could not save to Airtable.</b>\n\n"
             "Your pending information is still available "
             "while the bot process is running.\n\n"
-            "Please check Render Logs for the Airtable error."
+            "Check Render Logs for the exact Airtable error."
         )
 
 
@@ -704,9 +710,8 @@ def handle_text(chat_id, user_id, text):
 
         send_message(
             chat_id,
-            "📝 <b>Enter User Code</b>\n\n"
-            "Email received successfully.\n"
-            "Now send the User Code."
+            "📧 Email received successfully.\n\n"
+            "📝 <b>Now enter User Code.</b>"
         )
 
         return
@@ -786,12 +791,7 @@ def handle_callback(callback, user_id):
     if not chat_id:
         return
 
-    if action == "menu":
-
-        pending.pop(user_id, None)
-        show_menu(chat_id)
-
-    elif action == "generate":
+    if action == "generate":
 
         generate_and_send(chat_id, user_id)
 

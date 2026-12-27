@@ -111,7 +111,7 @@ def add_admin(user_id):
                   {"name": "User code", "type": "singleLineText"},
                   {"name": "Email", "type": "email"},
                   {"name": "Password", "type": "singleLineText"},
-                  {"name": "Created", "type": "dateTime"},
+                  {"name": "Created", "type": "singleLineText"},
                   {"name": "Batch", "type": "number", "options": {"precision": 0}}
               ]}]},
         timeout=30

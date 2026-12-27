@@ -19,6 +19,9 @@ ADMIN_IDS = os.getenv("ADMIN_IDS", "").strip()
 AIRTABLE_TOKEN = os.getenv("AIRTABLE_TOKEN")
 AIRTABLE_BASE_ID = os.getenv("AIRTABLE_BASE_ID")
 AIRTABLE_TABLE_ID = os.getenv("AIRTABLE_TABLE_ID")
+AIRTABLE_WORKSPACE_ID = os.getenv("AIRTABLE_WORKSPACE_ID", "").strip()
+ADMIN_REGISTRY_BASE_ID = os.getenv("AIRTABLE_ADMIN_REGISTRY_BASE_ID", "").strip()
+ADMIN_REGISTRY_TABLE_ID = os.getenv("AIRTABLE_ADMIN_REGISTRY_TABLE_ID", "").strip()
 
 TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}" if BOT_TOKEN else None
 AIRTABLE_URL = (
@@ -41,11 +44,99 @@ def get_admin_ids():
         value = value.strip()
         if value.isdigit():
             ids.add(int(value))
+    try:
+        ids.update(int(row["fields"]["Telegram ID"]) for row in registry_records()
+                   if str(row.get("fields", {}).get("Status", "active")).lower() == "active"
+                   and str(row.get("fields", {}).get("Telegram ID", "")).isdigit())
+    except Exception:
+        logger.exception("Could not load dynamic admins.")
     return ids
 
 
 def is_admin(user_id):
     return user_id in get_admin_ids()
+
+
+def airtable_table_url(base_id, table_id):
+    return f"https://api.airtable.com/v0/{base_id}/{table_id}"
+
+
+def registry_records():
+    if not (AIRTABLE_TOKEN and ADMIN_REGISTRY_BASE_ID and ADMIN_REGISTRY_TABLE_ID):
+        return []
+    response = requests.get(
+        airtable_table_url(ADMIN_REGISTRY_BASE_ID, ADMIN_REGISTRY_TABLE_ID),
+        headers=airtable_headers(), params={"pageSize": 100}, timeout=30
+    )
+    response.raise_for_status()
+    return response.json().get("records", [])
+
+
+def admin_storage(user_id):
+    if is_owner(user_id):
+        return AIRTABLE_BASE_ID, AIRTABLE_TABLE_ID
+    for row in registry_records():
+        fields = row.get("fields", {})
+        if str(fields.get("Telegram ID", "")) == str(user_id) and fields.get("Status", "active") == "active":
+            return fields.get("Base ID"), fields.get("Table ID")
+    return None, None
+
+
+def admin_registry_create(user_id, base_id, table_id):
+    response = requests.post(
+        airtable_table_url(ADMIN_REGISTRY_BASE_ID, ADMIN_REGISTRY_TABLE_ID),
+        headers=airtable_headers(),
+        json={"fields": {"Telegram ID": str(user_id), "Base ID": base_id,
+                         "Table ID": table_id, "Status": "active"}},
+        timeout=30
+    )
+    response.raise_for_status()
+
+
+def add_admin(user_id):
+    if not AIRTABLE_TOKEN or not AIRTABLE_WORKSPACE_ID:
+        raise RuntimeError("Set AIRTABLE_WORKSPACE_ID and an Airtable PAT with schema.bases:write.")
+    if not (ADMIN_REGISTRY_BASE_ID and ADMIN_REGISTRY_TABLE_ID):
+        raise RuntimeError("Set AIRTABLE_ADMIN_REGISTRY_BASE_ID and AIRTABLE_ADMIN_REGISTRY_TABLE_ID first.")
+    existing = next((r for r in registry_records()
+                     if str(r.get("fields", {}).get("Telegram ID", "")) == str(user_id)), None)
+    if existing and existing.get("fields", {}).get("Status", "active") == "active":
+        raise RuntimeError("This Telegram user is already an active admin.")
+    response = requests.post(
+        "https://api.airtable.com/v0/meta/bases",
+        headers=airtable_headers(),
+        json={"name": f"Ghost Key Admin {user_id}", "workspaceId": AIRTABLE_WORKSPACE_ID,
+              "tables": [{"name": "Passwords", "fields": [
+                  {"name": "Record ID", "type": "singleLineText"},
+                  {"name": "User code", "type": "singleLineText"},
+                  {"name": "Email", "type": "email"},
+                  {"name": "Password", "type": "singleLineText"},
+                  {"name": "Created", "type": "singleLineText"},
+                  {"name": "Batch", "type": "number", "options": {"precision": 0}}
+              ]}]},
+        timeout=30
+    )
+    response.raise_for_status()
+    created = response.json()
+    new_base_id = created["id"]
+    table = created["tables"][0]
+    admin_registry_create(user_id, new_base_id, table["id"])
+    return new_base_id
+
+
+def remove_admin(user_id):
+    for row in registry_records():
+        fields = row.get("fields", {})
+        if str(fields.get("Telegram ID", "")) == str(user_id):
+            response = requests.patch(
+                airtable_table_url(ADMIN_REGISTRY_BASE_ID, ADMIN_REGISTRY_TABLE_ID) + "/" + row["id"],
+                headers=airtable_headers(),
+                json={"fields": {"Status": "inactive"}},
+                timeout=30
+            )
+            response.raise_for_status()
+            return
+    raise RuntimeError("Admin was not found in the dynamic admin registry.")
 
 
 def is_owner(user_id):
@@ -237,9 +328,12 @@ def airtable_headers():
     }
 
 
-def airtable_get_all():
-    if not check_airtable_config():
+def airtable_get_all(base_id=None, table_id=None):
+    base_id = base_id or AIRTABLE_BASE_ID
+    table_id = table_id or AIRTABLE_TABLE_ID
+    if not (AIRTABLE_TOKEN and base_id and table_id):
         raise RuntimeError("Airtable configuration is incomplete.")
+    url = airtable_table_url(base_id, table_id)
 
     records = []
     offset = None
@@ -250,7 +344,7 @@ def airtable_get_all():
             params["offset"] = offset
 
         response = requests.get(
-            AIRTABLE_URL,
+            url,
             headers=airtable_headers(),
             params=params,
             timeout=30
@@ -274,12 +368,14 @@ def airtable_get_all():
     return records
 
 
-def airtable_create_record(fields):
-    if not check_airtable_config():
+def airtable_create_record(fields, base_id=None, table_id=None):
+    base_id = base_id or AIRTABLE_BASE_ID
+    table_id = table_id or AIRTABLE_TABLE_ID
+    if not (AIRTABLE_TOKEN and base_id and table_id):
         raise RuntimeError("Airtable configuration is incomplete.")
 
     response = requests.post(
-        AIRTABLE_URL,
+        airtable_table_url(base_id, table_id),
         headers=airtable_headers(),
         json={"fields": fields},
         timeout=30
@@ -354,37 +450,22 @@ def make_json(records):
     ).encode("utf-8")
 
 
-def deliver_exports(records, batch_label):
+def deliver_exports(chat_id, records, batch_label):
     if not records:
         return
-
-    csv_data = make_csv(records)
-    json_data = make_json(records)
-
-    for admin_id in get_admin_ids():
-        csv_sent = send_document(
-            admin_id,
-            f"GhostKey_{batch_label}.csv",
-            csv_data,
-            f"📊 Ghost Key CSV Backup — {batch_label}"
-        )
-        json_sent = send_document(
-            admin_id,
-            f"GhostKey_{batch_label}.json",
-            json_data,
-            f"📦 Ghost Key JSON Backup — {batch_label}"
-        )
-
-        if not csv_sent or not json_sent:
-            logger.warning(
-                "Backup delivery failed for admin %s",
-                admin_id
-            )
+    send_document(chat_id, f"GhostKey_{batch_label}.csv", make_csv(records),
+                  f"📊 Ghost Key CSV Backup — {batch_label}")
+    send_document(chat_id, f"GhostKey_{batch_label}.json", make_json(records),
+                  f"📦 Ghost Key JSON Backup — {batch_label}")
 
 
-def export_records(chat_id, argument=""):
+def export_records(chat_id, user_id, argument=""):
     try:
-        records = airtable_get_all()
+        base_id, table_id = admin_storage(user_id)
+        if not base_id or not table_id:
+            send_message(chat_id, "❌ Your separate Airtable storage is not configured. Ask the owner to add you again.")
+            return
+        records = airtable_get_all(base_id, table_id)
 
         if not records:
             send_message(chat_id, "No records found.")
@@ -484,7 +565,12 @@ def save_record(chat_id, user_id):
 
     try:
         with save_lock:
-            record_number, batch_number = get_next_record_info()
+            base_id, table_id = admin_storage(user_id)
+            if not base_id or not table_id:
+                raise RuntimeError("No Airtable Base is assigned to this admin.")
+            records = airtable_get_all(base_id, table_id)
+            record_number = len(records) + 1
+            batch_number = ((record_number - 1) // 100) + 1
 
             fields = {
                 "Record ID": f"GK-{record_number:06d}",
@@ -494,7 +580,7 @@ def save_record(chat_id, user_id):
                 "Batch": batch_number
             }
 
-            airtable_create_record(fields)
+            airtable_create_record(fields, base_id, table_id)
             pending.pop(user_id, None)
 
         send_message(
@@ -507,21 +593,21 @@ def save_record(chat_id, user_id):
         )
 
         if record_number % 100 == 0:
-            all_records = airtable_get_all()
+            base_id, table_id = admin_storage(user_id)
+            all_records = airtable_get_all(base_id, table_id)
             batch_records = [
                 record for record in all_records
                 if record.get("fields", {}).get("Batch") == batch_number
             ]
 
             deliver_exports(
-                batch_records,
-                f"Batch_{batch_number:03d}"
+                chat_id, batch_records, f"Batch_{batch_number:03d}"
             )
 
             send_message(
                 chat_id,
                 f"🎉 <b>Batch {batch_number:03d} completed!</b>\n\n"
-                "CSV and JSON backups have been sent to authorized admins."
+                "Your CSV and JSON backups have been sent to you."
             )
 
     except Exception:
@@ -552,20 +638,52 @@ def handle_text(chat_id, user_id, text):
 
     if text.startswith("/export"):
         argument = text.partition(" ")[2].strip()
-        export_records(chat_id, argument)
+        export_records(chat_id, user_id, argument)
         return
 
     if text.startswith("/admins"):
         if not is_owner(user_id):
             send_message(chat_id, "⛔ Owner access only.")
             return
-
         message = "<b>👑 Ghost Key Administrators</b>\n\n"
-        for admin_id in sorted(get_admin_ids()):
-            role = "Owner" if str(admin_id) == OWNER_ID else "Admin"
-            message += f"• <code>{admin_id}</code> — {role}\n"
-
+        message += f"• <code>{OWNER_ID}</code> — Owner (existing Base)\n"
+        for row in registry_records():
+            fields = row.get("fields", {})
+            status = fields.get("Status", "active")
+            message += f"• <code>{html.escape(str(fields.get('Telegram ID', '')))}</code> — {html.escape(str(status))}\n"
         send_message(chat_id, message)
+        return
+
+    if text.startswith("/addadmin"):
+        if not is_owner(user_id):
+            send_message(chat_id, "⛔ Owner access only.")
+            return
+        argument = text.partition(" ")[2].strip()
+        if not argument.isdigit():
+            send_message(chat_id, "Usage: /addadmin <telegram_id>")
+            return
+        try:
+            base_id = add_admin(int(argument))
+            send_message(chat_id, f"✅ Admin <code>{argument}</code> added. Separate Airtable Base created: <code>{base_id}</code>")
+        except Exception as exc:
+            logger.exception("Add admin failed.")
+            send_message(chat_id, f"❌ Could not add admin: {html.escape(str(exc)[:500])}")
+        return
+
+    if text.startswith("/removeadmin"):
+        if not is_owner(user_id):
+            send_message(chat_id, "⛔ Owner access only.")
+            return
+        argument = text.partition(" ")[2].strip()
+        if not argument.isdigit():
+            send_message(chat_id, "Usage: /removeadmin <telegram_id>")
+            return
+        try:
+            remove_admin(int(argument))
+            send_message(chat_id, f"✅ Admin <code>{argument}</code> deactivated. Their Base and records were not deleted.")
+        except Exception as exc:
+            logger.exception("Remove admin failed.")
+            send_message(chat_id, f"❌ Could not remove admin: {html.escape(str(exc)[:500])}")
         return
 
     state = pending.get(user_id)
@@ -648,7 +766,7 @@ def handle_callback(callback, user_id):
         )
 
     elif action == "export":
-        export_records(chat_id)
+        export_records(chat_id, user_id)
 
 
 def handle_update(update):
@@ -732,6 +850,8 @@ def health():
         "status": "online",
         "bot": "Ghost Key",
         "airtable_configured": check_airtable_config(),
+        "admin_registry_configured": bool(ADMIN_REGISTRY_BASE_ID and ADMIN_REGISTRY_TABLE_ID),
+        "workspace_configured": bool(AIRTABLE_WORKSPACE_ID),
         "owner_configured": OWNER_ID.isdigit()
     }), 200
 

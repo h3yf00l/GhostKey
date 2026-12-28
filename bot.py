@@ -536,7 +536,8 @@ def save_record(chat_id, user_id):
 
 
 def handle_text(chat_id, user_id, text):
-    if text.startswith("/start") or text.startswith("/help"):
+    command = text.split(maxsplit=1)[0].lower() if text else ""
+    if command in ("/start", "/help"):
         pending.pop(user_id, None)
         show_menu(chat_id)
         return
